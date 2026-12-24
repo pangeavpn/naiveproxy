@@ -1,0 +1,28 @@
+# Fails, and so sends an email, when upstream has a release we are not built on.
+name: Upstream has a new release
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: src/pangea
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          base=$(cat src/pangea/UPSTREAM)
+          tag=$(gh api repos/klzgrad/naiveproxy/releases/latest --jq .tag_name)
+          state=$(gh api "repos/klzgrad/naiveproxy/compare/$tag...$base" --jq .status 2>/dev/null || echo unrelated)
+          case "$state" in
+            identical|ahead) echo "Built on $tag or newer." ;;
+            *)
+              gh release view "$tag" -R klzgrad/naiveproxy --json body --jq .body
+              echo "::error::upstream released $tag and we are built on ${base:0:12}: see src/pangea/README.md"
+              exit 1 ;;
+          esac

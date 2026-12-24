@@ -1,0 +1,233 @@
+# Builds the engine archives the Pangea VPN app links (src/pangea/README.md).
+# A tag pangea-naive-v* publishes them, all of them or none.
+name: Pangea engine
+on:
+  push:
+    # update.sh works on an upstream-* branch, so an update is built before it is master.
+    branches: [master, 'upstream-*']
+    tags: ['pangea-naive-v*']
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+    inputs:
+      only:
+        description: 'Build one target only, by its name in the matrix (empty: all)'
+        type: string
+        default: ''
+defaults:
+  run:
+    shell: bash
+    working-directory: src
+permissions:
+  contents: read
+concurrency:
+  group: pangea-naive-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+env:
+  CACHE_EPOCH: 1
+  CCACHE_MAXSIZE: 400M
+  CCACHE_MAXFILES: 0
+  SCCACHE_CACHE_SIZE: 400M
+jobs:
+  targets:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      build: ${{ steps.list.outputs.build }}
+      smoke: ${{ steps.list.outputs.smoke }}
+    steps:
+      - id: list
+        env:
+          ONLY: ${{ inputs.only }}
+          # Stock compilers link these, so: native objects instead of thin-LTO
+          # bitcode (CFI rides on LTO). On Linux the archive must not replace
+          # the malloc of the process it is linked into.
+          TARGETS: |
+            [
+              {"name": "x64", "os": "windows-2022", "test_os": "windows-latest", "triple": "x86_64-pc-windows-msvc", "lib": "pangea_naive.lib", "flags": "target_cpu=\"x64\" use_thin_lto=false is_cfi=false"},
+              {"name": "arm64", "os": "windows-2022", "test_os": "windows-11-arm", "triple": "aarch64-pc-windows-msvc", "lib": "pangea_naive.lib", "flags": "target_cpu=\"arm64\" use_thin_lto=false is_cfi=false"},
+              {"name": "mac-x64", "os": "macos-26-intel", "test_os": "macos-15-intel", "lib": "libpangea_naive.a", "flags": "target_cpu=\"x64\" use_thin_lto=false"},
+              {"name": "mac-arm64", "os": "macos-26", "test_os": "macos-15", "lib": "libpangea_naive.a", "flags": "target_cpu=\"arm64\" use_thin_lto=false"},
+              {"name": "linux-x64", "os": "ubuntu-22.04", "test_os": "ubuntu-22.04", "lib": "libpangea_naive.a", "flags": "target_cpu=\"x64\" use_thin_lto=false is_cfi=false use_allocator_shim=false use_partition_alloc=false"},
+              {"name": "linux-arm64", "os": "ubuntu-22.04", "test_os": "ubuntu-22.04-arm", "lib": "libpangea_naive.a", "flags": "target_cpu=\"arm64\" use_thin_lto=false is_cfi=false use_allocator_shim=false use_partition_alloc=false"},
+              {"name": "android-arm64-v8a", "os": "ubuntu-22.04", "lib": "libpangea_naive.a", "flags": "target_cpu=\"arm64\" target_os=\"android\" use_thin_lto=false is_cfi=false"}
+            ]
+        run: |
+          build=$(jq -c --arg only "$ONLY" '[.[] | select($only == "" or .name == $only)]' <<<"$TARGETS")
+          [ "$build" != "[]" ] || { echo "::error::no target is called '$ONLY'"; exit 1; }
+          echo "build=$build" >>"$GITHUB_OUTPUT"
+          echo "smoke=$(jq -c '[.[] | select(.test_os)]' <<<"$build")" >>"$GITHUB_OUTPUT"
+  build:
+    needs: targets
+    name: build ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.build) }}
+    env:
+      EXTRA_FLAGS: ${{ matrix.flags }}
+      PACK: pangea-naive-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Cache toolchain, profiles and sysroot
+        uses: actions/cache@v6
+        with:
+          path: |
+            src/third_party/llvm-build/Release+Asserts/
+            src/third_party/android_toolchain/ndk/
+            src/chrome/build/pgo_profiles/
+            src/gn/
+            src/out/sysroot-build/bullseye/bullseye_*
+            src/out/sysroot-build/android/
+            src/qemu-user*.deb
+            ~/.cargo/bin/
+            ~/bin/ninja.exe
+          key: pangea-toolchain-${{ matrix.name }}-${{ hashFiles('CHROMIUM_VERSION') }}-v${{ env.CACHE_EPOCH }}
+      - name: Cache compiled objects
+        uses: actions/cache@v6
+        with:
+          path: |
+            src/.host_tool_cache
+            ~/.cache/ccache
+            ~/Library/Caches/ccache
+            ~/AppData/Local/Mozilla/sccache
+          key: pangea-ccache-${{ matrix.name }}-${{ hashFiles('CHROMIUM_VERSION') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: pangea-ccache-${{ matrix.name }}-${{ hashFiles('CHROMIUM_VERSION') }}-
+      - name: Install tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build pkg-config ccache bubblewrap
+          sudo apt-get remove -y qemu-user-binfmt || true
+          ls qemu-user*.deb 2>/dev/null || curl -fsSLO --retry 3 https://snapshot.debian.org/archive/debian/20250405T083429Z/pool/main/q/qemu/qemu-user_9.2.2%2Bds-1%2Bb2_amd64.deb
+          sudo dpkg -i qemu-user*.deb
+      - name: Renew the Debian keyring
+        if: startsWith(matrix.name, 'linux')
+        run: |
+          rm -f ./build/linux/sysroot_scripts/keyring.gpg
+          GPG_TTY=/dev/null ./build/linux/sysroot_scripts/generate_keyring.sh
+      - name: Install tools (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install ninja ccache
+          pip install setuptools --break-system-packages
+      - name: Install tools (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          if [ ! -f ~/bin/ninja.exe ]; then
+            curl -fsSLO --retry 3 https://github.com/ninja-build/ninja/releases/download/v1.10.2/ninja-win.zip
+            unzip ninja-win.zip -d ~/bin
+          fi
+      - run: ./get-clang.sh
+      - run: ./build.sh
+      - name: Test the engine through upstream's own binary
+        # Nothing on this runner can run Windows arm64.
+        if: matrix.name != 'arm64'
+        run: |
+          if [ "${{ matrix.name }}" = android-arm64-v8a ]; then ./get-android-sys.sh; fi
+          ../tests/basic.sh out/Release/naive
+      - name: Build and pack the archive
+        run: |
+          ninja -C out/Release pangea_naive
+          rm -rf "$PACK" "$PACK.zip"
+          mkdir "$PACK"
+          cp "out/Release/obj/net/${{ matrix.lib }}" pangea/capi/pangea_naive_capi.h "$PACK/"
+          if [ "$RUNNER_OS" = Windows ]; then 7z a "$PACK.zip" "$PACK"; else zip -r "$PACK.zip" "$PACK"; fi
+          ls -l "$PACK"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PACK }}.zip
+          path: src/${{ env.PACK }}.zip
+          if-no-files-found: error
+      - name: Link and run it with the app's NDK
+        if: matrix.name == 'android-arm64-v8a'
+        env:
+          # The one in the app's build-android.yml.
+          NDK: 30.0.14904198
+        run: |
+          yes | sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" >/dev/null || true
+          "$ANDROID_HOME/ndk/$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
+            pangea/capi/smoke_test.c -o smoke_test -I"$PACK" -L"$PACK" -lpangea_naive -landroid -llog -lm -ldl -latomic
+          qemu-aarch64 -L "$PWD/out/sysroot-build/android/arm64-v8a-24_r07" ./smoke_test
+  smoke:
+    needs: [targets, build]
+    # One broken target must not hide what the others do.
+    if: ${{ !cancelled() && needs.targets.outputs.smoke != '[]' }}
+    name: link and run ${{ matrix.name }}
+    runs-on: ${{ matrix.test_os }}
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.targets.outputs.smoke) }}
+    defaults:
+      run:
+        working-directory: src/pangea/capi
+    env:
+      PACK: pangea-naive-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: src/pangea
+      - name: Fetch the packed archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$PACK.zip" -D .
+          if [ "$RUNNER_OS" = Windows ]; then 7z x "$PACK.zip"; else unzip -o "$PACK.zip"; fi
+      - name: macOS
+        if: runner.os == 'macOS'
+        run: |
+          frameworks=$(printf -- '-framework %s ' AppKit ApplicationServices CFNetwork CoreFoundation CoreGraphics CoreServices CoreText CryptoTokenKit Foundation IOKit LocalAuthentication Network OpenCL OpenDirectory Security SystemConfiguration UniformTypeIdentifiers)
+          clang smoke_test.c -o smoke_test -mmacosx-version-min=12.0 -I"$PACK" -L"$PACK" -lpangea_naive -lresolv -lbsm $frameworks
+          ./smoke_test
+      - name: Linux
+        if: runner.os == 'Linux'
+        run: |
+          gcc smoke_test.c -o smoke_test -I"$PACK" -L"$PACK" -lpangea_naive -lresolv -lpthread -ldl -lm
+          ./smoke_test
+      - name: Windows
+        if: runner.os == 'Windows'
+        run: |
+          clang="/c/Program Files/LLVM/bin/clang.exe"
+          [ -f "$clang" ] || choco install llvm --no-progress -y
+          libs="advapi32 comdlg32 dbghelp dnsapi gdi32 msimg32 odbc32 odbccp32 oleaut32 shell32 shlwapi user32 usp10 uuid version wininet winmm winspool ws2_32 delayimp ole32 crypt32 dhcpcsvc iphlpapi ncrypt rpcrt4 secur32 urlmon winhttp cfgmgr32 ntdll onecore pdh powrprof propsys setupapi shcore tbs userenv wbemuuid bcrypt"
+          "$clang" --target=${{ matrix.triple }} smoke_test.c -o smoke_test.exe -I"$PACK" -L"$PACK" -lpangea_naive $(printf -- '-l%s ' $libs) -Wl,/DEFAULTLIB:libcpmt.lib
+          ./smoke_test.exe
+  release:
+    if: startsWith(github.ref, 'refs/tags/pangea-naive-v')
+    needs: [targets, build, smoke]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: src/pangea
+      - name: Publish every archive at once
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGETS: ${{ needs.targets.outputs.build }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -D artifacts
+          mkdir release && mv artifacts/*/*.zip release/ && cd release
+          for name in $(jq -r '.[].name' <<<"$TARGETS"); do test -s "pangea-naive-$name.zip"; done
+          sha256sum *.zip | tee SHA256SUMS.txt
+          {
+            echo "Engine archives for the Pangea VPN app, built from upstream NaiveProxy $(head -c 12 ../src/pangea/UPSTREAM) (Chromium $(cat ../CHROMIUM_VERSION))."
+            echo
+            echo "Each archive was linked with a stock compiler and started before this release was made."
+            echo
+            echo '```'
+            cat SHA256SUMS.txt
+            echo '```'
+          } >../notes.md
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag --title "${GITHUB_REF_NAME/naive-v/naive v}" --notes-file ../notes.md *.zip SHA256SUMS.txt
