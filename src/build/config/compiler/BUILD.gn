@@ -677,8 +677,11 @@ config("compiler") {
     # TODO(crbug.com/376278218): This causes segfault on Linux ARM builds.
     # It also causes segfault on Linux s390x:
     # https://github.com/llvm/llvm-project/issues/149511
-    if (is_linux && use_lld && current_cpu != "arm" && current_cpu != "s390x" &&
-        current_cpu != "mipsel" && current_cpu != "mips64el") {
+    # Off without thin LTO: pangea_naive is then linked by stock linkers, and GNU
+    # ld cannot read CREL.
+    if (is_linux && use_lld && use_thin_lto && current_cpu != "arm" &&
+        current_cpu != "s390x" && current_cpu != "mipsel" &&
+        current_cpu != "mips64el") {
       cflags += [ "-Wa,--crel,--allow-experimental-crel" ]
     }
   }
