@@ -16,6 +16,7 @@
 
 #include "base/at_exit.h"
 #include "base/command_line.h"
+#include "base/containers/extend.h"
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/json/json_reader.h"
@@ -31,15 +32,18 @@
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "net/base/features.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/net_errors.h"
 #include "net/cert/cert_verifier.h"
+#include "net/cert/x509_util.h"
 #include "net/http/http_auth.h"
 #include "net/http/http_auth_cache.h"
 #include "net/http/http_network_session.h"
 #include "net/http/http_transaction_factory.h"
 #include "net/log/net_log.h"
 #include "net/log/net_log_source.h"
+#include "net/net_buildflags.h"
 #include "net/proxy_resolution/configured_proxy_resolution_service.h"
 #include "net/proxy_resolution/proxy_config.h"
 #include "net/proxy_resolution/proxy_config_service_fixed.h"
@@ -48,6 +52,7 @@
 #include "net/socket/client_socket_pool_manager.h"
 #include "net/socket/socket_descriptor.h"
 #include "net/socket/tcp_server_socket.h"
+#include "net/ssl/ssl_config_service.h"
 #include "net/tools/naive/naive_config.h"
 #include "net/tools/naive/naive_protocol.h"
 #include "net/tools/naive/naive_proxy.h"
@@ -56,6 +61,10 @@
 #include "net/url_request/url_request_context.h"
 #include "net/url_request/url_request_context_builder.h"
 #include "url/url_util.h"
+
+#if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+#include "net/cert/internal/trust_store_chrome.h"
+#endif
 
 namespace {
 
@@ -111,13 +120,48 @@ void EnsureProcessBootstrap() {
   });
 }
 
+// Keeps the ClientHello the same as the naive binary's, and so as Chrome's:
+// trust anchor IDs and opportunistic ECH. Copied from MySSLConfigService in
+// naive_proxy_bin.cc; compare the two on every update.
+class ChromeSSLConfigService : public net::SSLConfigService {
+ public:
+  ChromeSSLConfigService() {
+#if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
+    if (base::FeatureList::IsEnabled(net::features::kTLSTrustAnchorIDs)) {
+      std::vector<std::vector<uint8_t>> ids;
+      if (base::FeatureList::IsEnabled(net::features::kNonMtcTrustAnchorIDs)) {
+        base::Extend(ids, net::TrustStoreChrome::
+                              GetTrustAnchorIDsFromCompiledInRootStore());
+      }
+      if (base::FeatureList::IsEnabled(net::features::kVerifyMTCs)) {
+        base::Extend(ids, net::TrustStoreChrome::
+                              GetTrustedMtcCaIDsFromCompiledInRootStore());
+      }
+      config_.trust_anchor_ids =
+          net::x509_util::EncodeTlsRequestedTrustAnchorIDList(std::move(ids));
+    }
+#endif
+  }
+
+  net::SSLContextConfig GetSSLContextConfig() override { return config_; }
+  net::EchMode GetEchMode(std::string_view) const override {
+    return net::EchMode::kOpportunistic;
+  }
+  bool CanShareConnectionWithClientCerts(std::string_view) const override {
+    return false;
+  }
+
+ private:
+  net::SSLContextConfig config_;
+};
+
 // Builds the URLRequestContext that carries the upstream proxy config
 // (target host/port/SNI, HTTP Basic auth, padding/CONNECT-header handling
 // via NaiveProxyDelegate). Adapted from the anonymous-namespace
 // BuildURLRequestContext() in naive_proxy_bin.cc, trimmed to what this
-// shim's config surface needs (no QUIC upstream, no NetLog, no post-quantum
-// override — none of those are exercised by the profiles this daemon uses
-// today).
+// shim's config surface needs (no QUIC upstream, no NetLog, no switch to turn
+// post-quantum off: none of those are exercised by the profiles this daemon
+// uses today).
 //
 // cert_net_fetcher is always null here: upstream only builds a real one on
 // Fuchsia/Linux/ChromeOS/Android (see the BUILDFLAG guard in
@@ -159,16 +203,19 @@ std::unique_ptr<net::URLRequestContext> BuildProxyURLRequestContext(
       config.extra_headers,
       std::vector<net::PaddingType>{net::PaddingType::kVariant1,
                                      net::PaddingType::kNone}));
+  builder.set_ssl_config_service(std::make_unique<ChromeSSLConfigService>());
 
   auto context = builder.Build();
 
-  for (const auto& [key, credentials] : config.auth_store) {
-    auto* session = context->http_transaction_factory()->GetSession();
-    session->http_auth_cache()->Add(key, net::HttpAuth::AUTH_PROXY,
-                                     /*realm=*/{},
-                                     net::HttpAuth::AUTH_SCHEME_BASIC, {},
-                                     /*challenge=*/"Basic", credentials,
-                                     /*path=*/"/");
+  if (!config.proxy_configs.empty()) {
+    for (const auto& [key, credentials] : config.proxy_configs.at(0).auth_store) {
+      auto* session = context->http_transaction_factory()->GetSession();
+      session->http_auth_cache()->Add(key, net::HttpAuth::AUTH_PROXY,
+                                      /*realm=*/{},
+                                      net::HttpAuth::AUTH_SCHEME_BASIC, {},
+                                      /*challenge=*/"Basic", credentials,
+                                      /*path=*/"/");
+    }
   }
   return context;
 }
