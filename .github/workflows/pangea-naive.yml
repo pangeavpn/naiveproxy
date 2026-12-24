@@ -150,6 +150,7 @@ jobs:
           rm -rf "$PACK" "$PACK.zip"
           mkdir "$PACK"
           cp "out/Release/obj/net/${{ matrix.lib }}" pangea/capi/pangea_naive_capi.h "$PACK/"
+          if [ "${{ matrix.name }}" = android-arm64-v8a ]; then pangea/capi/pack-android.sh "$PACK/${{ matrix.lib }}"; fi
           if [ "$RUNNER_OS" = Windows ]; then 7z a "$PACK.zip" "$PACK"; else zip -r "$PACK.zip" "$PACK"; fi
           ls -l "$PACK"
       - uses: actions/upload-artifact@v7
@@ -164,8 +165,12 @@ jobs:
           NDK: 30.0.14904198
         run: |
           yes | sudo "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK" >/dev/null || true
-          "$ANDROID_HOME/ndk/$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android24-clang" \
-            pangea/capi/smoke_test.c -o smoke_test -I"$PACK" -L"$PACK" -lpangea_naive -landroid -llog -lm -ldl -latomic
+          BIN="$ANDROID_HOME/ndk/$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          LIBS=(-L"$PACK" -lpangea_naive -landroid -llog -lm -ldl -latomic)
+          # A library, as in the app. A part of the engine that is missing in it would only show as a crash on the phone.
+          "$BIN/aarch64-linux-android24-clang" -shared -Wl,--no-undefined -Wl,-u,PangeaNaiveStart,-u,PangeaNaiveStop,-u,PangeaNaiveStatus,-u,PangeaNaiveSetSocketProtector -o libengine.so "${LIBS[@]}"
+          if "$BIN/llvm-nm" -D -u libengine.so | grep ' _Z'; then echo "::error::the archive lacks the symbols above"; exit 1; fi
+          "$BIN/aarch64-linux-android24-clang" pangea/capi/smoke_test.c -o smoke_test -I"$PACK" "${LIBS[@]}"
           qemu-aarch64 -L "$PWD/out/sysroot-build/android/arm64-v8a-24_r07" ./smoke_test
   smoke:
     needs: [targets, build]
