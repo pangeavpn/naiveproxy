@@ -32,6 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     defaults:
       run:
+        shell: bash
         working-directory: .
     outputs:
       build: ${{ steps.list.outputs.build }}
@@ -181,6 +182,7 @@ jobs:
         include: ${{ fromJSON(needs.targets.outputs.smoke) }}
     defaults:
       run:
+        shell: bash
         working-directory: src/pangea/capi
     env:
       PACK: pangea-naive-${{ matrix.name }}
@@ -222,6 +224,7 @@ jobs:
       actions: read
     defaults:
       run:
+        shell: bash
         working-directory: .
     steps:
       - uses: actions/checkout@v7
