@@ -12,8 +12,8 @@ trap 'rm -f "$one"' EXIT
 "$bin/ld.lld" -m aarch64linux -r --gc-sections --strip-debug \
   -u PangeaNaiveStart -u PangeaNaiveStop -u PangeaNaiveStatus -u PangeaNaiveSetSocketProtector \
   -o "$one" --whole-archive "$1"
-# Layout hints that still name the removed functions.
+# Layout hints and names that only the removed code used.
 "$bin/llvm-objcopy" --remove-section .llvm.call-graph-profile --remove-section .rela.llvm.call-graph-profile \
-  --remove-section .llvm_addrsig "$one"
+  --remove-section .llvm_addrsig --strip-unneeded "$one"
 rm "$1"
 "$bin/llvm-ar" rcs "$1" "$one"
