@@ -40,8 +40,11 @@ Upstream rewrites its history with every Chromium version, so GitHub's "Sync for
 ```sh
 src/pangea/update.sh start    # on a conflict: fix, git add, git cherry-pick --continue
 src/pangea/update.sh finish
+# Shows GitHub upstream's files first. Without it the push below sends all of Chromium's.
+gh api -X POST repos/pangeavpn/naiveproxy/git/refs -f ref=refs/heads/klzgrad-master -f sha=$(cat src/pangea/UPSTREAM)
 git push origin HEAD          # builds and tests every target
 git push origin HEAD:master   # once that has passed; no force needed
+git push origin :klzgrad-master
 ```
 
 Between the two steps, compare `BuildURLRequestContext` and `MySSLConfigService` in `src/net/tools/naive/naive_proxy_bin.cc` with `src/pangea/capi/pangea_naive_capi.cc`. What upstream changes there for the TLS greeting must be copied, or our traffic no longer looks like Chrome's.
