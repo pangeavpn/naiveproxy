@@ -48,8 +48,8 @@ jobs:
             [
               {"name": "x64", "os": "windows-2022", "test_os": "windows-latest", "triple": "x86_64-pc-windows-msvc", "lib": "pangea_naive.lib", "flags": "target_cpu=\"x64\" use_thin_lto=false is_cfi=false"},
               {"name": "arm64", "os": "windows-2022", "test_os": "windows-11-arm", "triple": "aarch64-pc-windows-msvc", "lib": "pangea_naive.lib", "flags": "target_cpu=\"arm64\" use_thin_lto=false is_cfi=false"},
-              {"name": "mac-x64", "os": "macos-26-intel", "test_os": "macos-15-intel", "lib": "libpangea_naive.a", "flags": "target_cpu=\"x64\" use_thin_lto=false"},
-              {"name": "mac-arm64", "os": "macos-26", "test_os": "macos-15", "lib": "libpangea_naive.a", "flags": "target_cpu=\"arm64\" use_thin_lto=false"},
+              {"name": "mac-x64", "os": "macos-26-intel", "test_os": "macos-26-intel", "lib": "libpangea_naive.a", "flags": "target_cpu=\"x64\" use_thin_lto=false"},
+              {"name": "mac-arm64", "os": "macos-26-intel", "test_os": "macos-15", "lib": "libpangea_naive.a", "flags": "target_cpu=\"arm64\" use_thin_lto=false"},
               {"name": "linux-x64", "os": "ubuntu-22.04", "test_os": "ubuntu-22.04", "lib": "libpangea_naive.a", "flags": "target_cpu=\"x64\" use_thin_lto=false is_cfi=false use_allocator_shim=false use_partition_alloc=false"},
               {"name": "linux-arm64", "os": "ubuntu-22.04", "test_os": "ubuntu-22.04-arm", "lib": "libpangea_naive.a", "flags": "target_cpu=\"arm64\" use_thin_lto=false is_cfi=false use_allocator_shim=false use_partition_alloc=false"},
               {"name": "android-arm64-v8a", "os": "ubuntu-22.04", "lib": "libpangea_naive.a", "flags": "target_cpu=\"arm64\" target_os=\"android\" use_thin_lto=false is_cfi=false"}
@@ -139,8 +139,9 @@ jobs:
       - run: ./get-clang.sh
       - run: ./build.sh
       - name: Test the engine through upstream's own binary
-        # Nothing on this runner can run Windows arm64.
-        if: matrix.name != 'arm64'
+        # Nothing on these runners can run Windows arm64 or, on an Intel Mac, macOS arm64. That one is built there
+        # because GitHub is often out of arm64 Macs for hours; its archive is still started on one below.
+        if: matrix.name != 'arm64' && matrix.name != 'mac-arm64'
         run: |
           if [ "${{ matrix.name }}" = android-arm64-v8a ]; then ./get-android-sys.sh; fi
           ../tests/basic.sh out/Release/naive
@@ -217,7 +218,7 @@ jobs:
         run: |
           clang="/c/Program Files/LLVM/bin/clang.exe"
           [ -f "$clang" ] || choco install llvm --no-progress -y
-          libs="advapi32 comdlg32 dbghelp dnsapi gdi32 msimg32 odbc32 odbccp32 oleaut32 shell32 shlwapi user32 usp10 uuid version wininet winmm winspool ws2_32 delayimp ole32 crypt32 dhcpcsvc iphlpapi ncrypt rpcrt4 secur32 urlmon winhttp cfgmgr32 ntdll onecore pdh powrprof propsys setupapi shcore tbs userenv wbemuuid bcrypt"
+          libs="advapi32 comdlg32 dbghelp dnsapi gdi32 msimg32 odbc32 odbccp32 oleaut32 shell32 shlwapi user32 usp10 uuid version wininet winmm winspool ws2_32 delayimp ole32 crypt32 dhcpcsvc iphlpapi ncrypt rpcrt4 secur32 urlmon winhttp cfgmgr32 ntdll onecore pdh powrprof propsys setupapi shcore tbs userenv wbemuuid bcrypt wintrust"
           "$clang" --target=${{ matrix.triple }} smoke_test.c -o smoke_test.exe -I"$PACK" -L"$PACK" -lpangea_naive $(printf -- '-l%s ' $libs) -Wl,/DEFAULTLIB:libcpmt.lib
           ./smoke_test.exe
   release:

@@ -29,7 +29,7 @@ Upstream's own workflow, `build.yml`, is left as it is and switched off in this 
 
 1. Push to `master` (or an `upstream-*` branch) and wait for the "Pangea engine" run. It tests upstream's binary, packs each archive, links it with a stock compiler and starts it.
 2. Tag the same commit `pangea-naive-v<Chromium version>-<n>` and push the tag. The release appears when every target has passed, with all files, or not at all.
-3. In the app, set `RELEASE_TAG` and the checksums in `scripts/lib/naive-download.mjs`.
+3. In the app, set `RELEASE_TAG` and the checksums in `scripts/lib/naive-download.mjs`. If the start test needed a new system library, the app does too (`scripts/lib/naive-cgo.mjs` and `naive-cgo-darwin.mjs`).
 
 To build one target only: `gh workflow run pangea-naive.yml -f only=android-arm64-v8a`. The app's "Build Android" workflow can take the engine from such a run (`naive_run_id`) before anything is released.
 
