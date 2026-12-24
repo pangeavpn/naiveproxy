@@ -111,7 +111,18 @@ jobs:
       - name: Install tools (macOS)
         if: runner.os == 'macOS'
         run: |
-          brew install ninja ccache
+          # Not from Homebrew: on an Intel runner it took more than a quarter of an hour.
+          mkdir -p ~/bin
+          curl -fsSL --retry 3 -o ~/bin/ninja.zip https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip
+          curl -fsSL --retry 3 -o ~/bin/ccache.tar.gz https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-darwin.tar.gz
+          shasum -a 256 -c - <<EOF
+          c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b  $HOME/bin/ninja.zip
+          de1429cbcd37d761c5b01153aa99f6f7df7b9a6796d0bd6661bea72782954c72  $HOME/bin/ccache.tar.gz
+          EOF
+          unzip -oq ~/bin/ninja.zip -d ~/bin
+          tar xzf ~/bin/ccache.tar.gz -C ~/bin --strip-components=1 ccache-4.14.4-darwin/ccache
+          echo "$HOME/bin" >>"$GITHUB_PATH"
+          ~/bin/ninja --version && ~/bin/ccache --version | head -1
           pip install setuptools --break-system-packages
       - name: Install tools (Windows)
         if: runner.os == 'Windows'
