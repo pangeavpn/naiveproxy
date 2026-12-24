@@ -20,7 +20,7 @@ defaults:
 permissions:
   contents: read
 concurrency:
-  group: pangea-naive-${{ github.ref }}
+  group: pangea-naive-${{ github.ref }}-${{ inputs.only }}
   cancel-in-progress: ${{ github.ref_type == 'branch' }}
 env:
   CACHE_EPOCH: 1
@@ -116,8 +116,12 @@ jobs:
       - name: Install tools (Windows)
         if: runner.os == 'Windows'
         run: |
+          mkdir -p ~/bin
+          # The runner has no unzip any more, and get-clang.sh calls it as "unzip FILE -d DIR".
+          command -v unzip || printf '#!/bin/sh\nexec 7z x -y "$1" "-o$3"\n' >~/bin/unzip
           if [ ! -f ~/bin/ninja.exe ]; then
             curl -fsSLO --retry 3 https://github.com/ninja-build/ninja/releases/download/v1.10.2/ninja-win.zip
+            echo "bbde850d247d2737c5764c927d1071cbb1f1957dcabda4a130fa8547c12c695f *ninja-win.zip" | sha256sum -c -
             unzip ninja-win.zip -d ~/bin
           fi
       - run: ./get-clang.sh
